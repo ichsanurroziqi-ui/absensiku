@@ -27,8 +27,32 @@ const pool = mysql.createPool({
     : {})
 });
 
-app.use(cors({ origin: process.env.APP_ORIGIN || 'http://localhost:5173' }));
+app.use(cors({
+  origin: process.env.APP_ORIGIN
+    ? process.env.APP_ORIGIN.split(',').map((s) => s.trim())
+    : true
+}));
 app.use(express.json({ limit: '3mb' }));
+
+let initPromise = null;
+function ensureInitialized() {
+  if (!initPromise) {
+    initPromise = initDatabase().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await ensureInitialized();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 function createToken(payload) {
   const body = Buffer.from(JSON.stringify({ ...payload, exp: Date.now() + 8 * 60 * 60 * 1000 })).toString('base64url');
@@ -38,30 +62,30 @@ function createToken(payload) {
 
 function requireRole(role) {
   return (req, res, next) => {
-  const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
-  if (!token || !tokenSecret) return res.status(401).json({ error: 'Sesi tidak valid.' });
-  const [body, signature] = token.split('.');
-  if (!body || !signature) return res.status(401).json({ error: 'Sesi tidak valid.' });
-  const expected = createHmac('sha256', tokenSecret).update(body).digest();
-  let supplied;
-  try {
-    supplied = Buffer.from(signature, 'base64url');
-  } catch {
-    return res.status(401).json({ error: 'Sesi tidak valid.' });
-  }
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-    return res.status(401).json({ error: 'Sesi tidak valid.' });
-  }
-  try {
-    const session = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (session.role !== role || session.exp < Date.now()) {
-      return res.status(401).json({ error: 'Sesi sudah berakhir atau tidak memiliki akses.' });
+    const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+    if (!token || !tokenSecret) return res.status(401).json({ error: 'Sesi tidak valid.' });
+    const [body, signature] = token.split('.');
+    if (!body || !signature) return res.status(401).json({ error: 'Sesi tidak valid.' });
+    const expected = createHmac('sha256', tokenSecret).update(body).digest();
+    let supplied;
+    try {
+      supplied = Buffer.from(signature, 'base64url');
+    } catch {
+      return res.status(401).json({ error: 'Sesi tidak valid.' });
     }
-    req.auth = session;
-    next();
-  } catch {
-    return res.status(401).json({ error: 'Sesi tidak valid.' });
-  }
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      return res.status(401).json({ error: 'Sesi tidak valid.' });
+    }
+    try {
+      const session = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+      if (session.role !== role || session.exp < Date.now()) {
+        return res.status(401).json({ error: 'Sesi sudah berakhir atau tidak memiliki akses.' });
+      }
+      req.auth = session;
+      next();
+    } catch {
+      return res.status(401).json({ error: 'Sesi tidak valid.' });
+    }
   };
 }
 
@@ -711,20 +735,20 @@ app.post('/api/auth/login', async (req, res, next) => {
     res.json({
       token: createToken(session),
       user: {
-            id: student.id_mahasiswa,
-            role: 'mahasiswa',
-            name: student.nama_lengkap,
-            nim: student.nim,
-            kelas: student.kelas,
-            semester: student.semester,
-            prodi: 'Teknik Informatika',
-            email: user.email,
-            faceRegistered: Boolean(biometric?.id_biometric && biometric.face_photo),
-            hasFaceDescriptor: Boolean(biometric?.face_descriptor),
-            biometricId: biometric?.id_biometric || null,
-            wajah: biometric?.status_verifikasi || 'Menunggu',
-            facePhoto: biometric?.face_photo ? `data:image/jpeg;base64,${biometric.face_photo.toString('base64')}` : ''
-          }
+        id: student.id_mahasiswa,
+        role: 'mahasiswa',
+        name: student.nama_lengkap,
+        nim: student.nim,
+        kelas: student.kelas,
+        semester: student.semester,
+        prodi: 'Teknik Informatika',
+        email: user.email,
+        faceRegistered: Boolean(biometric?.id_biometric && biometric.face_photo),
+        hasFaceDescriptor: Boolean(biometric?.face_descriptor),
+        biometricId: biometric?.id_biometric || null,
+        wajah: biometric?.status_verifikasi || 'Menunggu',
+        facePhoto: biometric?.face_photo ? `data:image/jpeg;base64,${biometric.face_photo.toString('base64')}` : ''
+      }
     });
   } catch (error) {
     next(error);
@@ -1161,7 +1185,7 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: 'Terjadi kesalahan pada server database.' });
 });
 
-async function start() {
+async function initDatabase() {
   if (!adminPassword || tokenSecret.length < 32 || tokenSecret.includes('replace-with')) {
     throw new Error('Atur ADMIN_PASSWORD dan API_TOKEN_SECRET (minimal 32 karakter) di file .env.');
   }
@@ -1175,7 +1199,6 @@ async function start() {
        ON DUPLICATE KEY UPDATE email = VALUES(email), password_hash = VALUES(password_hash), role = 'admin'`,
       [adminEmail, adminPasswordHash]
     );
-    // Hapus permintaan lama yang pernah diputuskan sebelum kebijakan hapus diterapkan.
     await connection.execute("DELETE FROM permintaan_akun_mahasiswa WHERE status <> 'Menunggu'");
 
     const [courseCountRows] = await connection.execute('SELECT COUNT(*) AS total FROM mata_kuliah');
@@ -1213,14 +1236,21 @@ async function start() {
   } finally {
     connection.release();
   }
-  app.listen(port, () => console.log(`AbsensiKu API berjalan di http://localhost:${port}`));
-  markMissedSessions().catch((error) => console.error(`Gagal membuat absensi otomatis: ${error.message}`));
-  setInterval(() => {
-    markMissedSessions().catch((error) => console.error(`Gagal membuat absensi otomatis: ${error.message}`));
-  }, 15_000);
 }
 
-start().catch((error) => {
-  console.error(`Backend tidak dapat dijalankan: ${error.message}`);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  ensureInitialized()
+    .then(() => {
+      app.listen(port, () => console.log(`AbsensiKu API berjalan di http://localhost:${port}`));
+      markMissedSessions().catch((error) => console.error(`Gagal membuat absensi otomatis: ${error.message}`));
+      setInterval(() => {
+        markMissedSessions().catch((error) => console.error(`Gagal membuat absensi otomatis: ${error.message}`));
+      }, 15_000);
+    })
+    .catch((error) => {
+      console.error(`Backend tidak dapat dijalankan: ${error.message}`);
+      process.exit(1);
+    });
+}
+
+export default app;
