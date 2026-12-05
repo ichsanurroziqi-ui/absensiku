@@ -12,15 +12,19 @@ const adminEmail = (process.env.ADMIN_EMAIL || 'admin@kampus.ac.id').trim().toLo
 const adminPassword = process.env.ADMIN_PASSWORD || '';
 let adminPasswordHash = '';
 const tokenSecret = process.env.API_TOKEN_SECRET || '';
+const mysqlPort = Number(process.env.MYSQL_PORT || 3306);
 const pool = mysql.createPool({
   host: process.env.MYSQL_HOST || '127.0.0.1',
-  port: Number(process.env.MYSQL_PORT || 3306),
+  port: mysqlPort,
   user: process.env.MYSQL_USER || 'root',
   password: process.env.MYSQL_PASSWORD || '',
   database: process.env.MYSQL_DATABASE || 'db_absensiku',
   waitForConnections: true,
   connectionLimit: 10,
-  decimalNumbers: true
+  decimalNumbers: true,
+  ...(mysqlPort === 4000
+    ? { ssl: { minVersion: 'TLSv1.2', rejectUnauthorized: true } }
+    : {})
 });
 
 app.use(cors({ origin: process.env.APP_ORIGIN || 'http://localhost:5173' }));
