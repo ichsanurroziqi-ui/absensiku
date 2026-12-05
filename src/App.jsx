@@ -155,8 +155,6 @@ export default function App() {
       <>
         <AuthPortalView
           onLogin={handleLogin}
-          mahasiswaList={mahasiswaList}
-          registrationRequests={registrationRequests}
           onRequestRegistration={submitRegistrationRequest}
           toast={toast}
           showNotification={showNotification}

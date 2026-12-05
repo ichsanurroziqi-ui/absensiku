@@ -8,8 +8,6 @@ import { apiRequest } from '../utils/api';
  * ============================================================================ */
 export default function AuthPortalView({
   onLogin,
-  mahasiswaList,
-  registrationRequests,
   onRequestRegistration,
   toast,
   showNotification
@@ -96,22 +94,6 @@ export default function AuthPortalView({
       showNotification('Pilih kelas yang sesuai dengan semester', 'error');
       return;
     }
-    if (mahasiswaList.some((m) => m.nim?.toLowerCase() === nim.toLowerCase())) {
-      showNotification('NIM/Username sudah terdaftar', 'error');
-      return;
-    }
-    if (mahasiswaList.some((m) => m.email?.toLowerCase() === email)) {
-      showNotification('Email sudah terdaftar', 'error');
-      return;
-    }
-    if (registrationRequests.some((request) =>
-      request.status === 'Menunggu' &&
-      (request.nim?.toLowerCase() === nim.toLowerCase() || request.email?.toLowerCase() === email)
-    )) {
-      showNotification('Permintaan dengan NIM atau email ini masih menunggu persetujuan admin', 'error');
-      return;
-    }
-
     try {
       await onRequestRegistration({
         nim,

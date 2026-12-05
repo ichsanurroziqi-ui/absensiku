@@ -309,15 +309,41 @@ app.put('/api/admin/students/:id', requireAdmin, async (req, res, next) => {
 });
 
 app.delete('/api/admin/students/:id', requireAdmin, async (req, res, next) => {
+  let connection;
+  let transactionStarted = false;
   try {
-    const [result] = await pool.execute(
-      'DELETE u FROM users u JOIN mahasiswa m ON m.id_user = u.id_user WHERE m.id_mahasiswa = ?',
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    transactionStarted = true;
+    const [students] = await connection.execute(
+      `SELECT u.id_user, u.username, u.email
+       FROM users u JOIN mahasiswa m ON m.id_user = u.id_user
+       WHERE m.id_mahasiswa = ? FOR UPDATE`,
       [req.params.id]
     );
-    if (!result.affectedRows) return res.status(404).json({ error: 'Mahasiswa tidak ditemukan.' });
+    const student = students[0];
+    if (!student) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(404).json({ error: 'Mahasiswa tidak ditemukan.' });
+    }
+
+    // Remove any legacy registration rows tied to this account before deleting
+    // the user. This also clears stale requests left by older application versions.
+    await connection.execute(
+      `DELETE FROM permintaan_akun_mahasiswa
+       WHERE id_user_terbuat = ? OR LOWER(nim) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+      [student.id_user, student.username, student.email]
+    );
+    await connection.execute('DELETE FROM users WHERE id_user = ?', [student.id_user]);
+    await connection.commit();
+    transactionStarted = false;
     res.json({ status: 'deleted' });
   } catch (error) {
+    if (transactionStarted) await connection.rollback();
     next(error);
+  } finally {
+    connection?.release();
   }
 });
 
@@ -761,6 +787,13 @@ app.post('/api/registration-requests', async (req, res, next) => {
       return res.status(400).json({ error: 'Data registrasi harus dikirim dalam format formulir yang valid.' });
     }
     const student = validateStudentInput(req.body);
+    // Older builds may have kept rejected decisions in this table. They must
+    // not reserve an identity; keep only genuinely pending requests.
+    await pool.execute(
+      `DELETE FROM permintaan_akun_mahasiswa
+       WHERE status <> 'Menunggu' AND (LOWER(nim) = LOWER(?) OR LOWER(email) = LOWER(?))`,
+      [student.nim, student.email]
+    );
     const [duplicates] = await pool.execute(
       `SELECT 1 FROM users WHERE username = ? OR email = ?
        UNION ALL
@@ -839,7 +872,11 @@ app.patch('/api/admin/registration-requests/:id', requireAdmin, async (req, res,
         [request.nim, request.email]
       );
       if (dupes.length) {
-        await connection.execute('DELETE FROM permintaan_akun_mahasiswa WHERE id_permohonan = ?', [req.params.id]);
+        await connection.execute(
+          `DELETE FROM permintaan_akun_mahasiswa
+           WHERE id_permohonan = ? OR LOWER(nim) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+          [req.params.id, request.nim, request.email]
+        );
         await connection.commit();
         return res.status(409).json({ error: 'Akun tidak dibuat karena NIM atau email sudah digunakan.' });
       }
@@ -868,7 +905,13 @@ app.patch('/api/admin/registration-requests/:id', requireAdmin, async (req, res,
       };
     }
 
-    await connection.execute('DELETE FROM permintaan_akun_mahasiswa WHERE id_permohonan = ?', [req.params.id]);
+    // Remove duplicate legacy rows for the same identity as well. Old builds
+    // could leave more than one request behind after a decision.
+    await connection.execute(
+      `DELETE FROM permintaan_akun_mahasiswa
+       WHERE id_permohonan = ? OR LOWER(nim) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+      [req.params.id, request.nim, request.email]
+    );
     await connection.commit();
     res.json({ status: decision, student });
   } catch (error) {

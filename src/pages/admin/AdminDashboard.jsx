@@ -93,11 +93,19 @@ export default function AdminDashboard({
         body: { status }
       });
       if (result.student) setMahasiswaList((prev) => [result.student, ...prev]);
-      setRegistrationRequests((prev) => prev.filter((item) => item.id !== request.id));
+      setRegistrationRequests((prev) => prev.filter((item) =>
+        item.id !== request.id
+        && item.nim?.toLowerCase() !== request.nim?.toLowerCase()
+        && item.email?.toLowerCase() !== request.email?.toLowerCase()
+      ));
       showNotification(status === 'Disetujui' ? 'Permintaan disetujui dan akun mahasiswa dibuat' : 'Permintaan akun ditolak');
     } catch (error) {
       if (error.message === 'Akun tidak dibuat karena NIM atau email sudah digunakan.') {
-        setRegistrationRequests((prev) => prev.filter((item) => item.id !== request.id));
+        setRegistrationRequests((prev) => prev.filter((item) =>
+          item.id !== request.id
+          && item.nim?.toLowerCase() !== request.nim?.toLowerCase()
+          && item.email?.toLowerCase() !== request.email?.toLowerCase()
+        ));
       }
       showNotification(error.message || 'Keputusan permintaan gagal disimpan', 'error');
     }
